@@ -645,3 +645,57 @@ button {
   }
 
 }
+
+.app-shell {
+  height: 100dvh;
+  grid-template-columns: minmax(0, 1fr);
+}
+.top-bar { gap: 6px; }
+.top-bar > div { flex: 1; min-width: 0; }
+.app-title { font-size: 16px; }
+.ghost-button { font-size: 13px; padding: 10px 9px; }
+.ghost-button:last-child { background: #1d4ed8; }
+.ghost-button[aria-pressed=true] { color: #fed7aa; }
+.top-bar .app-subtitle { font-size: 11px; }
+.focus-card { right: 58px; bottom: 18px; overflow-wrap: anywhere; }
+.panel-hidden .focus-card { right: 132px; }
+.show-panel-button { right: 54px; bottom: 18px; }
+.bottom-sheet { max-height: 50dvh; min-height: min(250px, 50dvh); }
+.bottom-sheet details summary { padding-block: 10px; color: #1e40af; font-size: 14px; }
+.mobile-input, .mobile-textarea, .two-col > *, .doc-card > div { min-width: 0; }
+.point-row, .doc-card, .backup-note, .well-details { overflow-wrap: anywhere; }
+.doc-card button { flex-shrink: 0; }
+.backup-stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  background: white;
+  border: 1px solid #dbe4ee;
+  padding-block: 10px;
+  border-radius: 10px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  text-align: center;
+  color: #475569;
+}
+.backup-stats div + div { border-left: 1px solid #e2e8f0; }
+.backup-stats strong { display: block; color: #0f172a; font-size: 18px; }
+.backup-note { margin: 8px 0; color: #475569; font-size: 13px; line-height: 1.6; }
+.backup-note strong { display: block; color: #9a3412; }
+.backup-mode { display: flex; gap: 4px; padding: 4px; background: #e2e8f0; border-radius: 10px; }
+.backup-mode button { flex: 1; padding: 8px; background: transparent; color: #334155; border: none; border-radius: 7px; }
+.backup-mode button[aria-pressed=true] { background: white; color: #1d4ed8; font-weight: 600; }
+.row-actions .confirm { background: #1d4ed8; }
+.row-actions .danger { background: #b91c1c; }
+.well-details { color: #334155; font-size: 13px; line-height: 1.6; margin-bottom: 10px; }
+.well-details:empty { display: none; }
+.well-details p { white-space: pre-wrap; margin: 0 0 10px; }
+.hole-fit { border: 0; border-radius: 8px; padding: 10px; text-align: left; width: 100%; margin-top: 6px; }
+.hole-fit, .hole-count { background: #ffedd5; color: #9a3412; }
+.hole-count { margin-left: 6px; padding: 2px 5px; font: normal 11px system-ui; border-radius: 5px; }
+.hole-row { padding: 6px 10px; background: white; border-bottom: 1px solid #e2e8f0; }
+.hole-row div { color: #64748b; font-size: 12px; }
+@media (max-width: 360px) {
+  .top-bar { padding-inline: 8px; }
+  .ghost-button { padding-inline: 6px; font-size: 12px; }
+  .app-title { font-size: 14px; }
+}

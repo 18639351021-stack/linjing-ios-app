@@ -5,7 +5,9 @@
 ## 功能
 
 - 天地图地图显示、定位、点位新增、点选新增
-- 电脑端 `backup.json` 导入，保留点位和关联文档元数据
+- 支持智慧钻井 4.0.1 的 `well-backup-v3`、`well-backup-v2` 和旧版 JSON，支持逐井查看井底连线和坐标
+- 进入「备份导入」选择 JSON，核对分组、井口、井底和文档数量，再确认导入。合并仅匹配同名、相距不超过 1 米且一一对应的井口。覆盖会替换本机井位资料
+- 「粘贴 JSON 或导出本机数据」可生成旧版兼容 JSON，保留已补充的文本，不导出 AI 配置和密钥
 - 关联文档管理，支持导入文本文件或手动粘贴文档内容
 - AI 智能分析，综合当前点、邻近点和关联文档信息
 
@@ -32,4 +34,4 @@ bash scripts/patch-ios-icons.sh
 npx cap open ios
 ```
 
-Bundle ID: `com.linjing.docai.ios`
+Bundle ID 为 `com.linjing.docai.zjzs.ios`。运行 `node tests/backup.cjs` 可检查备份兼容性和坐标换算。

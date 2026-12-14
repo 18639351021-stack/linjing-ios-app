@@ -3,7 +3,10 @@ import { Geolocation } from '@capacitor/geolocation';
 import L from 'leaflet';
 import type { ActivePanel, AiConfig, AppData, PointDocument, SurveyPoint } from './types/data';
 import { bearingDeg, directionName, distanceKm, gaussToLngLat, lngLatToGauss } from './lib/geo';
-import { defaultData, exportJson, importJson, loadAppData, saveAppData } from './lib/storage';
+import BackupPanel from './BackupPanel';
+import { counts, nameKey, combineDocuments } from './lib/backup';
+import { defaultSystem, systems, systemName, normalizeEasting } from './lib/geo';
+import { defaultData, loadAppData, saveAppData } from './lib/storage';
 
 const TIANDITU_KEY = 'd97cd54dde044f0cb3f4da9ea3cc848c';
 const TIANDITU_SUBDOMAINS = ['0', '1', '2', '3', '4', '5', '6', '7'];
@@ -11,6 +14,11 @@ const tiandituImageUrl = `https://t{s}.tianditu.gov.cn/img_w/wmts?SERVICE=WMTS&R
 const tiandituLabelUrl = `https://t{s}.tianditu.gov.cn/cia_w/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=cia&STYLE=default&TILEMATRIXSET=w&TILEFORMAT=tiles&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&tk=${TIANDITU_KEY}`;
 
 export default function App() {
+  const [ready, setReady] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const [showHoles, setShowHoles] = useState(true);
+  const [zoom, setZoom] = useState(9);
+  const writing = useRef(false);
   const [data, setData] = useState<AppData>(defaultData);
   const [selectedPointId, setSelectedPointId] = useState<string>('');
   const [activePanel, setActivePanel] = useState<ActivePanel>('groups');
@@ -29,8 +37,23 @@ export default function App() {
 
   const selectedPoint = data.points.find(point => point.id === selectedPointId) || null;
 
+  const stats = useMemo(() => counts(data), [data]);
+
+  function fitWells(points: SurveyPoint[]) {
+    if (points.length) mapRef.current?.fitBounds(points.map(p => [p.lat, p.lng] as L.LatLngTuple), { padding: [28, 28], maxZoom: 15 });
+  }
+
   useEffect(() => {
-    loadAppData().then(setData);
+    let cancelled = false;
+    loadAppData().then(saved => {
+      if (cancelled) return;
+      setData(saved);
+      setReady(true);
+      fitWells(saved.points);
+    }).catch(() => {
+      if (!cancelled) setSaveError('本机数据读取失败，已暂停写入。请重启后重试。');
+    });
+    return () => { cancelled = true; };
   }, []);
 
   useEffect(() => {
@@ -51,7 +74,7 @@ export default function App() {
 
   useEffect(() => {
     if (mapRef.current) return;
-    const map = L.map('mobile-map', { zoomControl: false }).setView([39.9042, 116.4074], 9);
+    const map = L.map('mobile-map', { zoomControl: false, preferCanvas: true }).setView([39.9042, 116.4074], 9);
     L.control.zoom({ position: 'bottomright' }).addTo(map);
     L.tileLayer(tiandituImageUrl, {
       maxZoom: 18,
@@ -69,6 +92,7 @@ export default function App() {
       .addTo(map);
     const layer = L.layerGroup().addTo(map);
     mapRef.current = map;
+    map.on('zoomend', () => setZoom(map.getZoom()));
     markerLayerRef.current = layer;
     map.on('click', event => {
       if (!mapPickModeRef.current) return;
@@ -81,11 +105,12 @@ export default function App() {
     });
 
     const refreshMapSize = () => map.invalidateSize(false);
-    window.requestAnimationFrame(refreshMapSize);
+    const frame = window.requestAnimationFrame(refreshMapSize);
     const resizeTimer = window.setTimeout(refreshMapSize, 350);
     window.addEventListener('resize', refreshMapSize);
 
     return () => {
+      window.cancelAnimationFrame(frame);
       window.clearTimeout(resizeTimer);
       window.removeEventListener('resize', refreshMapSize);
       map.remove();
@@ -96,7 +121,7 @@ export default function App() {
 
   useEffect(() => {
     window.setTimeout(() => mapRef.current?.invalidateSize(false), 80);
-  }, [panelHidden]);
+  }, [panelHidden, activePanel, ready]);
 
   useEffect(() => {
     mapPickModeRef.current = mapPickMode;
@@ -109,31 +134,63 @@ export default function App() {
     if (!layer) return;
     layer.clearLayers();
     const visiblePointsOnMap = data.points.filter(point => visibleGroupIds.has(point.groupId));
+    function label(text: string) {
+      const span = document.createElement('span');
+      span.textContent = text;
+      return span;
+    }
     visiblePointsOnMap.forEach(point => {
-      const marker = L.circleMarker([point.lat, point.lng], {
-        radius: selectedPointId === point.id ? 9 : 7,
-        color: '#ffffff',
-        weight: 2,
-        fillColor: point.iconColor || '#e74c3c',
-        fillOpacity: 1
-      }).addTo(layer);
-      marker.bindTooltip(point.name, {
-        permanent: true,
-        direction: 'top',
-        offset: [0, -8],
-        className: 'point-label'
-      });
-      marker.on('click', () => {
+      const selected = selectedPointId === point.id;
+      const radius = selected ? 10 : Math.min(9, Math.max(4, (point.iconSize || 16) / 2.5));
+      const openWell = () => {
         setSelectedPointId(point.id);
         setActivePanel('nearby');
         setPanelHidden(false);
-      });
+      };
+      if (showHoles) for (const hole of point.holes || []) {
+        const target: L.LatLngTuple = [hole.lat, hole.lng];
+        L.polyline([[point.lat, point.lng], target], {
+          color: '#ea580c', weight: selected ? 3 : 2, dashArray: '6 5', interactive: false
+        }).addTo(layer);
+        L.circleMarker(target, { radius: 5, color: '#fff', weight: 1.5, fillColor: '#f97316', fillOpacity: 1 })
+          .addTo(layer).on('click', openWell)
+          .bindTooltip(label(hole.name || point.name + ' 井底'), { permanent: selected, className: 'point-label' });
+      }
+      const marker = L.circleMarker([point.lat, point.lng], {
+        radius, color: selected ? '#0f172a' : '#ffffff', weight: 2,
+        fillColor: point.iconColor || '#e74c3c', fillOpacity: 1
+      }).addTo(layer);
+      if (selected || visiblePointsOnMap.length < 80 || zoom >= 14) {
+        marker.bindTooltip(label(point.name), {
+          permanent: true, direction: 'top', offset: [0, -radius], className: 'point-label'
+        });
+      }
+      marker.on('click', openWell);
     });
-  }, [data.points, selectedPointId, visibleGroupIds]);
+  }, [data.points, selectedPointId, visibleGroupIds, showHoles, zoom]);
 
-  function persist(next: AppData) {
-    setData(next);
-    saveAppData(next);
+  async function persist(next: AppData) {
+    if (!ready || writing.current) throw Error('正在读写数据，请稍后重试');
+    writing.current = true;
+    try {
+      await saveAppData(next);
+      setData(next);
+      setSaveError('');
+    } catch (error) {
+      setSaveError('本机保存失败，请检查剩余空间。');
+      throw error;
+    } finally { writing.current = false; }
+  }
+
+  async function applyBackup(next: AppData) {
+    await persist(next);
+    setCollapsedGroups(new Set());
+    setVisibleGroupIds(new Set(next.groups.map(g => g.id)));
+    setSelectedPointId('');
+    setSearchText('');
+    setPickedMapPoint(null);
+    setShowHoles(true);
+    fitWells(next.points);
   }
 
   function focusPoint(point: SurveyPoint, zoom = 15) {
@@ -176,21 +233,24 @@ export default function App() {
     }
   }
 
-  function addPoint(payload: { name: string; x: number; y: number; groupId: number }) {
-    const converted = gaussToLngLat(payload.x, payload.y);
+  async function addPoint(payload: AddPayload) {
+    const { x, system } = normalizeEasting(payload.x, payload.system);
+    const converted = gaussToLngLat(x, payload.y, system);
     const point: SurveyPoint = {
       id: String(Date.now()),
       name: payload.name || `点_${Date.now()}`,
       lng: converted.lng,
       lat: converted.lat,
-      originalX: payload.x,
+      originalX: x,
       originalY: payload.y,
       groupId: payload.groupId,
       attachedText: '',
       iconColor: '#e74c3c',
       documents: []
     };
-    persist({ ...data, points: [...data.points, point] });
+    await persist({ ...data, coordinateSystem: system, points: [...data.points, point] });
+    setPickedMapPoint(null);
+    setVisibleGroupIds(prev => new Set(prev).add(point.groupId));
     focusPoint(point);
     setActivePanel('nearby');
   }
@@ -198,20 +258,22 @@ export default function App() {
   function updatePointDocuments(pointId: string, documents: PointDocument[]) {
     const nextPoints = data.points.map(point => point.id === pointId ? { ...point, documents } : point);
     const nextDocuments = { ...(data.documents || {}), [pointId]: documents };
-    persist({ ...data, points: nextPoints, documents: nextDocuments });
+    persist({ ...data, points: nextPoints, documents: nextDocuments }).catch(() => setSaveError('文档未保存，请重试'));
   }
 
   function updateAiConfig(aiConfig: AiConfig) {
-    persist({ ...data, aiConfig });
+    persist({ ...data, aiConfig }).catch(() => setSaveError('AI 配置未保存，请重试'));
   }
 
   const filteredGroups = useMemo(() => {
-    return data.groups.map(group => ({
-      group,
-      points: visibleGroupIds.has(group.id)
-        ? data.points.filter(point => point.groupId === group.id && point.name.includes(searchText.trim()))
-        : []
-    }));
+    const query = nameKey(searchText);
+    const buckets = new Map(data.groups.map(g => [g.id, [] as SurveyPoint[]]));
+    for (const point of data.points) {
+      if (!visibleGroupIds.has(point.groupId)) continue;
+      if (!query || [point.name, ...(point.aliases || []), point.attachedText || '', ...(point.holes || []).map(h => h.name)]
+        .some(value => nameKey(value).includes(query))) buckets.get(point.groupId)?.push(point);
+    }
+    return data.groups.map(group => ({ group, points: buckets.get(group.id)! }));
   }, [data.groups, data.points, searchText, visibleGroupIds]);
 
   const visiblePoints = useMemo(() => {
@@ -237,13 +299,15 @@ export default function App() {
     <div className={`app-shell ${panelHidden ? 'panel-hidden' : ''}`}>
       <header className="top-bar">
         <div>
-          <div className="app-title">邻井助手</div>
-          <div className="app-subtitle">手机端点位与邻近搜索</div>
+          <div className="app-title">智慧钻井 · 邻井助手</div>
+          <div className="app-subtitle">{ready ? stats.points + ' 口井 · ' + stats.holes + ' 个井底 · ' + stats.files + ' 份文档' : '正在读取本机数据'}</div>
         </div>
-        <button className="ghost-button" onClick={() => {
+        {stats.holes > 0 && <button className="ghost-button" aria-pressed={showHoles} onClick={() => setShowHoles(!showHoles)}>{showHoles ? '隐藏井底' : '显示井底'}</button>}
+        <button className="ghost-button" disabled={!ready} onClick={() => {
+          setMapPickMode(false);
           setActivePanel('settings');
           setPanelHidden(false);
-        }}>导入</button>
+        }}>备份导入</button>
       </header>
 
       <main className="map-wrap">
@@ -261,10 +325,10 @@ export default function App() {
             <span>{selectedPoint.lng.toFixed(6)}, {selectedPoint.lat.toFixed(6)}</span>
           </button>
         )}
-        {locationStatus && <div className="location-status">{locationStatus}</div>}
+        {(saveError || locationStatus) && <div className="location-status">{saveError || locationStatus}</div>}
       </main>
 
-      {!panelHidden && (
+      {ready && !panelHidden && (
         <>
           <nav className="tab-bar">
             <button className={activePanel === 'groups' ? 'active' : ''} onClick={() => setActivePanel('groups')}>点位</button>
@@ -296,13 +360,13 @@ export default function App() {
                 onSelectPoint={focusPoint}
               />
             )}
-            {activePanel === 'add' && <AddPointPanel groups={data.groups} pickedPoint={pickedMapPoint} onAdd={addPoint} onLocate={locateMe} onStartMapPick={startMapPick} />}
+            {activePanel === 'add' && <AddPointPanel initialSystem={data.coordinateSystem} groups={data.groups} pickedPoint={pickedMapPoint} onAdd={addPoint} onLocate={locateMe} onStartMapPick={startMapPick} />}
             {activePanel === 'distance' && <DistancePanel points={visiblePoints} />}
-            {activePanel === 'nearby' && <NearbyPanel points={visiblePoints} selectedPoint={selectedPoint && visibleGroupIds.has(selectedPoint.groupId) ? selectedPoint : null} onSelectPoint={focusPoint} />}
+            {activePanel === 'nearby' && <NearbyPanel onFit={(point) => { setShowHoles(true); mapRef.current?.fitBounds([point, ...(point.holes || [])].map(p => [p.lat, p.lng] as L.LatLngTuple), { padding: [55, 55], maxZoom: 17 }); }} points={visiblePoints} selectedPoint={selectedPoint && visibleGroupIds.has(selectedPoint.groupId) ? selectedPoint : null} onSelectPoint={focusPoint} />}
             {activePanel === 'coord' && <AssistantPanel />}
             {activePanel === 'docs' && <DocumentsPanel point={selectedPoint} onUpdate={updatePointDocuments} />}
             {activePanel === 'ai' && <AiPanel data={data} points={visiblePoints} selectedPoint={selectedPoint} onSelectPoint={focusPoint} onSaveConfig={updateAiConfig} />}
-            {activePanel === 'settings' && <SettingsPanel data={data} onImport={persist} />}
+            {activePanel === 'settings' && <BackupPanel data={data} onImport={applyBackup} />}
           </section>
         </>
       )}
@@ -328,14 +392,15 @@ function GroupsPanel(props: {
         <strong>点位分组</strong>
         <span>{props.groups.reduce((sum, item) => sum + item.points.length, 0)} 个点</span>
       </div>
-      <input className="mobile-input" value={props.searchText} onChange={event => props.onSearch(event.target.value)} placeholder="搜索点名称" />
+      <input className="mobile-input" value={props.searchText} onChange={event => props.onSearch(event.target.value)} placeholder="搜索井名、别名、井底或备注" />
       <div className="row-actions">
         <button onClick={props.onExpandAll}>全部展开</button>
         <button onClick={props.onCollapseAll}>全部收缩</button>
       </div>
       <div className="group-scroll">
         {props.groups.map(({ group, points }) => {
-          const collapsed = props.collapsedGroups.has(group.id);
+          const collapsed = !props.searchText.trim() && props.collapsedGroups.has(group.id);
+          if (props.searchText.trim() && !points.length) return null;
           const visible = props.visibleGroupIds.has(group.id);
           return (
             <div className="mobile-group" key={group.id}>
@@ -350,7 +415,7 @@ function GroupsPanel(props: {
               {visible && !collapsed && points.map(point => (
                 <button className="point-row" key={point.id} onClick={() => props.onSelectPoint(point)}>
                   <span className="point-dot" style={{ backgroundColor: point.iconColor || '#e74c3c' }} />
-                  <span>{point.name}</span>
+                  <span>{point.name}{!!point.holes?.length && <em className="hole-count">井底 {point.holes.length}</em>}</span>
                   <small>{point.lng.toFixed(4)}, {point.lat.toFixed(4)}</small>
                 </button>
               ))}
@@ -362,7 +427,10 @@ function GroupsPanel(props: {
   );
 }
 
+type AddPayload = { name: string; x: number; y: number; groupId: number; system: string };
+
 function AddPointPanel({
+  initialSystem,
   groups,
   onAdd,
   onLocate,
@@ -370,7 +438,8 @@ function AddPointPanel({
   pickedPoint
 }: {
   groups: AppData['groups'];
-  onAdd: (payload: { name: string; x: number; y: number; groupId: number }) => void;
+  initialSystem?: string;
+  onAdd: (payload: AddPayload) => Promise<void>;
   onLocate: () => Promise<{ lat: number; lng: number } | null>;
   onStartMapPick: () => void;
   pickedPoint: { lng: number; lat: number; nonce: number } | null;
@@ -378,7 +447,10 @@ function AddPointPanel({
   const [name, setName] = useState('');
   const [x, setX] = useState('');
   const [y, setY] = useState('');
-  const [groupId, setGroupId] = useState(groups[0]?.id || 1);
+  const [groupId, setGroupId] = useState(groups[0]?.id ?? 1);
+  const [system, setSystem] = useState(initialSystem || defaultSystem);
+  const geographic = system === 'wgs84';
+  const supported = Object.prototype.hasOwnProperty.call(systems, system);
   const [message, setMessage] = useState('');
 
   async function useCurrentLocation() {
@@ -388,31 +460,41 @@ function AddPointPanel({
       setMessage('当前位置获取失败');
       return;
     }
-    const projected = lngLatToGauss(position.lng, position.lat);
-    setX(projected.x.toFixed(3));
-    setY(projected.y.toFixed(3));
-    setMessage(`已填入当前位置 ${position.lng.toFixed(6)}, ${position.lat.toFixed(6)}`);
+    fillLocation(position);
+  }
+
+  function fillLocation(position: { lat: number; lng: number }) {
+    try {
+      const projected = lngLatToGauss(position.lng, position.lat, system);
+      setX(projected.x.toFixed(geographic ? 7 : 3));
+      setY(projected.y.toFixed(geographic ? 7 : 3));
+      setMessage('已填入位置 ' + position.lng.toFixed(6) + ', ' + position.lat.toFixed(6));
+    } catch { setMessage('无法换算，请选择正确的坐标系'); }
   }
 
   useEffect(() => {
-    if (!pickedPoint) return;
-    const projected = lngLatToGauss(pickedPoint.lng, pickedPoint.lat);
-    setX(projected.x.toFixed(3));
-    setY(projected.y.toFixed(3));
-    setMessage(`已填入地图点选位置 ${pickedPoint.lng.toFixed(6)}, ${pickedPoint.lat.toFixed(6)}`);
-  }, [pickedPoint?.nonce]);
+    if (pickedPoint) fillLocation(pickedPoint);
+  }, [pickedPoint?.nonce, system]);
 
-  const parsedX = Number(x);
-  const parsedY = Number(y);
-  const canSave = Number.isFinite(parsedX) && Number.isFinite(parsedY);
+  const parsedX = Number(x.replace(/[,，\s]/g, ''));
+  const parsedY = Number(y.replace(/[,，\s]/g, ''));
+  const canSave = supported && !!x.trim() && !!y.trim() && Number.isFinite(parsedX) && Number.isFinite(parsedY);
+  async function save() {
+    try { await onAdd({ name: name.trim(), x: parsedX, y: parsedY, groupId, system }); }
+    catch (error) { setMessage(error instanceof Error ? error.message : '保存失败，请核对坐标'); }
+  }
 
   return (
     <>
-      <div className="sheet-header"><strong>新增坐标点</strong><span>北京54 / 6度带20带</span></div>
+      <div className="sheet-header"><strong>新增坐标点</strong><span>{geographic ? '经纬度' : '横坐标可带带号'}</span></div>
+      <select aria-label="坐标系" className="mobile-input" value={system} onChange={event => { setSystem(event.target.value); setX(''); setY(''); setMessage(''); }}>
+        {!supported && <option disabled value={system}>{systemName(system)}，请重新选择</option>}
+        {Object.entries(systems).map(([key, item]) => <option key={key} value={key}>{item.name}</option>)}
+      </select>
       <input className="mobile-input" value={name} onChange={event => setName(event.target.value)} placeholder="点名称" />
       <div className="two-col">
-        <input className="mobile-input" value={x} onChange={event => setX(event.target.value)} inputMode="decimal" placeholder="Y 横坐标" />
-        <input className="mobile-input" value={y} onChange={event => setY(event.target.value)} inputMode="decimal" placeholder="X 纵坐标" />
+        <input className="mobile-input" value={x} onChange={event => setX(event.target.value)} inputMode="decimal" placeholder={geographic ? '经度' : 'Y 横坐标'} />
+        <input className="mobile-input" value={y} onChange={event => setY(event.target.value)} inputMode="decimal" placeholder={geographic ? '纬度' : 'X 纵坐标'} />
       </div>
       <select className="mobile-input" value={groupId} onChange={event => setGroupId(Number(event.target.value))}>
         {groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
@@ -421,9 +503,9 @@ function AddPointPanel({
         <button onClick={useCurrentLocation}>使用当前位置</button>
         <button onClick={onStartMapPick}>地图点选</button>
       </div>
-      <button className="primary-button" onClick={() => onAdd({ name, x: parsedX, y: parsedY, groupId })} disabled={!canSave}>保存点位</button>
+      <button className="primary-button" onClick={save} disabled={!canSave}>保存点位</button>
       <div className="coordinate-preview">
-        {canSave ? `当前坐标：Y=${parsedX.toFixed(3)}，X=${parsedY.toFixed(3)}` : '请输入坐标，或使用当前位置/地图点选'}
+        {canSave ? geographic ? '经纬度 ' + parsedX + ', ' + parsedY : `当前坐标：Y=${parsedX.toFixed(3)}，X=${parsedY.toFixed(3)}` : '请输入坐标，或使用当前位置/地图点选'}
       </div>
       {message && <div className="import-message">{message}</div>}
     </>
@@ -460,10 +542,12 @@ function DistancePanel({ points }: { points: SurveyPoint[] }) {
 }
 
 function NearbyPanel({
+  onFit,
   points,
   selectedPoint,
   onSelectPoint
 }: {
+  onFit: (point: SurveyPoint) => void;
   points: SurveyPoint[];
   selectedPoint: SurveyPoint | null;
   onSelectPoint: (point: SurveyPoint, zoom?: number) => void;
@@ -493,10 +577,26 @@ function NearbyPanel({
   return (
     <>
       <div className="sheet-header"><strong>半径邻近点</strong><span>{nearbyPoints.length} 个结果</span></div>
-      <select className="mobile-input" value={centerId} onChange={event => setCenterId(event.target.value)}>
+      <select className="mobile-input" value={centerId} onChange={event => {
+        setCenterId(event.target.value);
+        const target = points.find(p => p.id === event.target.value);
+        if (target) onSelectPoint(target);
+      }}>
         <option value="">选择中心点</option>
         {points.map(point => <option key={point.id} value={point.id}>{point.name}</option>)}
       </select>
+      {center && <div className="well-details">
+        {!!center.aliases?.length && <div>别名　{center.aliases.join('、')}</div>}
+        {center.originalX != null && center.originalY != null && <div>井口　Y {String(center.originalX)}　X {String(center.originalY)}</div>}
+        {center.attachedText && <details><summary>查看井口备注</summary><p>{center.attachedText}</p></details>}
+        {!!center.holes?.length && <>
+          <button className="hole-fit" onClick={() => onFit(center)}>查看全部井底连线 · {center.holes.length}</button>
+          {center.holes.map(h => <div className="hole-row" key={h.id}>
+            <b>{h.name || '井底'}</b>　{(distanceKm(center, h) * 1000).toFixed(1)} m · {bearingDeg(center, h).toFixed(1)}°
+            <div>{h.lng.toFixed(6)}, {h.lat.toFixed(6)}{h.x != null && h.y != null && '　Y ' + String(h.x) + '　X ' + String(h.y)}</div>
+          </div>)}
+        </>}
+      </div>}
       <input className="mobile-input" value={radiusMeters} onChange={event => setRadiusMeters(event.target.value)} inputMode="numeric" placeholder="搜索半径，单位米" />
       {center && <button className="secondary-button" onClick={() => onSelectPoint(center, 15)}>定位到中心点</button>}
       <div className="nearby-list">
@@ -1490,12 +1590,13 @@ function DocumentsPanel({
     const doc: PointDocument = {
       id: String(Date.now()),
       name: file.name,
+      size: file.size,
       content: text,
       note: '',
       fileType: file.type || file.name.split('.').pop() || '',
       createdAt: new Date().toISOString()
     };
-    onUpdate(point.id, [...documents, doc]);
+    onUpdate(point.id, combineDocuments(documents, [doc]));
   }
 
   function addManualDocument() {
@@ -1507,7 +1608,7 @@ function DocumentsPanel({
       note: content.slice(0, 100),
       createdAt: new Date().toISOString()
     };
-    onUpdate(point.id, [...documents, doc]);
+    onUpdate(point.id, combineDocuments(documents, [doc]));
     setName('');
     setContent('');
   }
@@ -1669,7 +1770,9 @@ function buildAiContext(center: SurveyPoint, nearbyPoints: SurveyPoint[], prompt
     return [
       `${index}. ${point.name}`,
       `经纬度：${point.lng.toFixed(6)}, ${point.lat.toFixed(6)}`,
-      point.originalX !== undefined && point.originalY !== undefined ? `原始坐标：X=${point.originalX}, Y=${point.originalY}` : '',
+      point.aliases?.length ? '别名：' + point.aliases.join('、') : '',
+      ...(point.holes || []).map(h => '井底 ' + h.name + '：' + h.lng.toFixed(6) + ', ' + h.lat.toFixed(6)),
+      point.originalX !== undefined && point.originalY !== undefined ? `原始坐标：Y=${point.originalX}, X=${point.originalY}` : '',
       point.attachedText ? `备注：${point.attachedText}` : '',
       docs
     ].filter(Boolean).join('\n');
@@ -1691,7 +1794,7 @@ function formatDocumentSummary(doc: PointDocument): string {
   return [
     doc.fileType ? `类型：${doc.fileType}` : '',
     doc.size ? `大小：${formatFileSize(doc.size)}` : '',
-    doc.path ? '已导入电脑端文档记录' : '无正文内容'
+    '仅文件清单，未含正文'
   ].filter(Boolean).join(' / ');
 }
 
@@ -1701,7 +1804,6 @@ function formatDocumentForAi(doc: PointDocument): string {
     doc.originalName && doc.originalName !== doc.name ? `原文件名：${doc.originalName}` : '',
     doc.fileType ? `类型：${doc.fileType}` : '',
     doc.size ? `大小：${formatFileSize(doc.size)}` : '',
-    doc.path ? `电脑端路径：${doc.path}` : '',
     doc.content || doc.note ? `内容：${(doc.content || doc.note || '').slice(0, 3000)}` : '内容：备份中只有文档元数据，没有内嵌正文；请结合文档名称和点位信息分析，必要时提示用户补充正文。'
   ];
   return lines.filter(Boolean).join('\n');
@@ -1712,53 +1814,4 @@ function formatFileSize(size: number): string {
   if (size < 1024) return `${size} B`;
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
   return `${(size / 1024 / 1024).toFixed(1)} MB`;
-}
-
-function SettingsPanel({ data, onImport }: { data: AppData; onImport: (data: AppData) => void }) {
-  const [text, setText] = useState('');
-  const [message, setMessage] = useState('');
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  function importBackupContent(content: string) {
-    try {
-      const imported = importJson(content);
-      onImport(imported);
-      setText(content);
-      setMessage(`已导入 ${imported.groups.length} 个分组、${imported.points.length} 个点`);
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : '导入失败');
-    }
-  }
-
-  async function handleBackupFile(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
-    try {
-      const content = await file.text();
-      importBackupContent(content);
-    } catch {
-      setMessage('读取备份文件失败');
-    }
-  }
-
-  return (
-    <>
-      <div className="sheet-header"><strong>数据导入导出</strong><span>兼容电脑端 backup.json</span></div>
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="application/json,.json"
-        className="hidden-file-input"
-        onChange={handleBackupFile}
-      />
-      <button className="primary-button file-button" onClick={() => fileInputRef.current?.click()}>选择备份文件</button>
-      <textarea className="mobile-textarea tall" value={text} onChange={event => setText(event.target.value)} placeholder="粘贴电脑端导出的 backup.json 内容" />
-      <div className="row-actions">
-        <button onClick={() => setText(exportJson(data))}>导出到文本框</button>
-        <button onClick={() => importBackupContent(text)}>导入文本框</button>
-      </div>
-      {message && <div className="import-message">{message}</div>}
-    </>
-  );
 }
