@@ -14,7 +14,7 @@ const project = 'ios/App/App.xcodeproj/project.pbxproj';
 const { version } = require('./package.json');
 const pbx = fs.readFileSync(project, 'utf8')
   .replace(/MARKETING_VERSION = [^;]+;/g, 'MARKETING_VERSION = ' + version + ';')
-  .replace(/CURRENT_PROJECT_VERSION = [^;]+;/g, 'CURRENT_PROJECT_VERSION = 2;');
+  .replace(/CURRENT_PROJECT_VERSION = [^;]+;/g, 'CURRENT_PROJECT_VERSION = 3;');
 fs.writeFileSync(project, pbx);
 
 const plistPath = 'ios/App/App/Info.plist';

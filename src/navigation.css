@@ -1,0 +1,74 @@
+.map-wrap .focus-card {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  bottom: calc(16px + env(safe-area-inset-bottom));
+}
+.panel-hidden .map-wrap .focus-card {
+  right: 58px;
+  bottom: calc(66px + env(safe-area-inset-bottom));
+}
+.panel-hidden .map-wrap .show-panel-button { bottom: calc(16px + env(safe-area-inset-bottom)); }
+.point-focus, .navigation-trigger {
+  border: 0;
+  border-radius: 7px;
+  color: white;
+  min-height: 44px;
+}
+.point-focus { flex: 1; min-width: 0; background: transparent; text-align: left; padding: 3px 5px; }
+.point-focus b, .point-focus span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.point-focus b { font-size: 15px; }
+.navigation-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 13px;
+  background: #2563eb;
+  font-weight: 600;
+  font-size: 15px;
+}
+.navigation-shade {
+  position: fixed;
+  z-index: 5000;
+  inset: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 12px 12px calc(12px + env(safe-area-inset-bottom));
+  background: rgba(2, 10, 25, .52);
+}
+.navigation-sheet {
+  flex: 1;
+  max-width: 460px;
+  max-height: 100%;
+  overflow: auto;
+  background: white;
+  border-radius: 16px;
+  text-align: center;
+}
+.navigation-destination { display: grid; gap: 5px; padding: 17px 12px; }
+.navigation-destination small, .navigation-destination span { font-size: 13px; color: #475569; }
+.navigation-destination strong { color: #0f172a; font-size: 19px; overflow-wrap: anywhere; }
+.navigation-sheet button {
+  display: block;
+  position: relative;
+  width: 100%;
+  padding: 15px 24px;
+  border: 0;
+  border-top: 1px solid #e2e8f0;
+  color: #1d4ed8;
+  background: white;
+  font-weight: 600;
+  font-size: 17px;
+}
+.navigation-sheet button span { position: absolute; right: 20px; font-size: 22px; line-height: 1; color: #64748b; }
+.navigation-sheet .navigation-close { border-top: 6px solid #f1f5f9; color: #475569; font-weight: 400; }
+.navigation-error { font-size: 14px; color: #9a3412; background: #fff7ed; padding: 10px; }
+.navigation-sheet button:active { background: #eff6ff; }
+.navigation-trigger:active { background: #1e40af; }
+@media (max-height: 500px) {
+  .map-wrap .focus-card { left: 5px; bottom: 4px; right: 58px; }
+  .panel-hidden .map-wrap .focus-card { bottom: 10px; right: 160px; }
+}

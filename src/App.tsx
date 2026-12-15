@@ -3,6 +3,7 @@ import { Geolocation } from '@capacitor/geolocation';
 import L from 'leaflet';
 import type { ActivePanel, AiConfig, AppData, PointDocument, SurveyPoint } from './types/data';
 import { bearingDeg, directionName, distanceKm, gaussToLngLat, lngLatToGauss } from './lib/geo';
+import PointNavigation from './PointNavigation';
 import BackupPanel from './BackupPanel';
 import { counts, nameKey, combineDocuments } from './lib/backup';
 import { defaultSystem, systems, systemName, normalizeEasting } from './lib/geo';
@@ -319,11 +320,8 @@ export default function App() {
           setLocationStatus('已取消地图点选');
         }}>地图点选中，点击取消</button>}
         {panelHidden && <button className="show-panel-button" onClick={() => setPanelHidden(false)}>显示功能区</button>}
-        {selectedPoint && (
-          <button className="focus-card" onClick={() => focusPoint(selectedPoint)}>
-            {selectedPoint.name}
-            <span>{selectedPoint.lng.toFixed(6)}, {selectedPoint.lat.toFixed(6)}</span>
-          </button>
+        {selectedPoint && !mapPickMode && visibleGroupIds.has(selectedPoint.groupId) && (
+          <PointNavigation key={selectedPoint.id} point={selectedPoint} onFocus={() => focusPoint(selectedPoint)} />
         )}
         {(saveError || locationStatus) && <div className="location-status">{saveError || locationStatus}</div>}
       </main>
