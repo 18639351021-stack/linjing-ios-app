@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { createWellMap } from './lib/wellMap';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Geolocation } from '@capacitor/geolocation';
 import L from 'leaflet';
 import type { ActivePanel, AppData, SurveyPoint } from './types/data';
@@ -19,7 +20,7 @@ export default function App() {
   const [ready, setReady] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [showHoles, setShowHoles] = useState(true);
-  const [zoom, setZoom] = useState(9);
+  const wells = useRef<ReturnType<typeof createWellMap> | null>(null);
   const writing = useRef(false);
   const [data, setData] = useState<AppData>(defaultData);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
@@ -34,7 +35,7 @@ export default function App() {
   const [pickedMapPoint, setPickedMapPoint] = useState<{ lng: number; lat: number; nonce: number } | null>(null);
   const locationMarkerRef = useRef<L.CircleMarker | null>(null);
   const mapRef = useRef<L.Map | null>(null);
-  const markerLayerRef = useRef<L.LayerGroup | null>(null);
+
   const mapPickModeRef = useRef(false);
   const previousGroupIdsRef = useRef<Set<number>>(new Set());
 
@@ -93,10 +94,7 @@ export default function App() {
     })
       .on('tileerror', () => setLocationStatus('地图注记加载失败，请检查手机网络'))
       .addTo(map);
-    const layer = L.layerGroup().addTo(map);
     mapRef.current = map;
-    map.on('zoomend', () => setZoom(map.getZoom()));
-    markerLayerRef.current = layer;
     map.on('click', event => {
       if (!mapPickModeRef.current) return;
       const { lng, lat } = event.latlng;
@@ -118,12 +116,13 @@ export default function App() {
       window.removeEventListener('resize', refreshMapSize);
       map.remove();
       mapRef.current = null;
-      markerLayerRef.current = null;
+
     };
   }, []);
 
   useEffect(() => {
-    window.setTimeout(() => mapRef.current?.invalidateSize(false), 80);
+    const timer = window.setTimeout(() => mapRef.current?.invalidateSize(false), 80);
+    return () => window.clearTimeout(timer);
   }, [panelHidden, activePanel, ready]);
 
   useEffect(() => {
@@ -131,46 +130,6 @@ export default function App() {
     const container = mapRef.current?.getContainer();
     if (container) container.style.cursor = mapPickMode ? 'crosshair' : '';
   }, [mapPickMode]);
-
-  useEffect(() => {
-    const layer = markerLayerRef.current;
-    if (!layer) return;
-    layer.clearLayers();
-    const visiblePointsOnMap = data.points.filter(point => visibleGroupIds.has(point.groupId));
-    function label(text: string) {
-      const span = document.createElement('span');
-      span.textContent = text;
-      return span;
-    }
-    visiblePointsOnMap.forEach(point => {
-      const selected = selectedPointId === point.id;
-      const radius = selected ? 10 : Math.min(9, Math.max(4, (point.iconSize || 16) / 2.5));
-      const openWell = () => {
-        setSelectedPointId(point.id);
-        setActivePanel('nearby');
-        setPanelHidden(false);
-      };
-      if (showHoles) for (const hole of point.holes || []) {
-        const target: L.LatLngTuple = [hole.lat, hole.lng];
-        L.polyline([[point.lat, point.lng], target], {
-          color: '#ea580c', weight: selected ? 3 : 2, dashArray: '6 5', interactive: false
-        }).addTo(layer);
-        L.circleMarker(target, { radius: 5, color: '#fff', weight: 1.5, fillColor: '#f97316', fillOpacity: 1 })
-          .addTo(layer).on('click', openWell)
-          .bindTooltip(label(hole.name || point.name + ' 井底'), { permanent: selected, className: 'point-label' });
-      }
-      const marker = L.circleMarker([point.lat, point.lng], {
-        radius, color: selected ? '#0f172a' : '#ffffff', weight: 2,
-        fillColor: point.iconColor || '#e74c3c', fillOpacity: 1
-      }).addTo(layer);
-      if (selected || visiblePointsOnMap.length < 80 || zoom >= 14) {
-        marker.bindTooltip(label(point.name), {
-          permanent: true, direction: 'top', offset: [0, -radius], className: 'point-label'
-        });
-      }
-      marker.on('click', openWell);
-    });
-  }, [data.points, selectedPointId, visibleGroupIds, showHoles, zoom]);
 
   async function persist(next: AppData) {
     if (!ready || writing.current) throw Error('正在读写数据，请稍后重试');
@@ -196,10 +155,17 @@ export default function App() {
     fitWells(next.points);
   }
 
-  function focusPoint(point: SurveyPoint, zoom = 15) {
+  const focusPoint = useCallback((point: SurveyPoint, zoom = 15) => {
     setSelectedPointId(point.id);
-    mapRef.current?.setView([point.lat, point.lng], zoom);
-  }
+    mapRef.current?.setView([point.lat, point.lng], zoom, { animate: false });
+  }, []);
+
+  const clearSelection = useCallback(() => setSelectedPointId(''), []);
+  const fitHoles = useCallback((point: SurveyPoint) => {
+    setShowHoles(true);
+    mapRef.current?.fitBounds([point, ...(point.holes || [])].map(p => [p.lat, p.lng] as L.LatLngTuple),
+      { padding: [55, 55], maxZoom: 17 });
+  }, []);
 
   async function locateMe() {
     setLocationStatus('定位中');
@@ -280,13 +246,41 @@ export default function App() {
     return data.points.filter(point => visibleGroupIds.has(point.groupId));
   }, [data.points, visibleGroupIds]);
 
-  function toggleGroupVisible(groupId: number) {
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const layer = createWellMap(map, visiblePoints, id => {
+      if (mapPickModeRef.current) return;
+      setSelectedPointId(id);
+      setActivePanel('nearby');
+      setPanelHidden(false);
+    });
+    wells.current = layer;
+    return () => {
+      layer.destroy();
+      wells.current = null;
+    };
+  }, [visiblePoints]);
+
+  useEffect(() => { wells.current?.select(selectedPointId); }, [visiblePoints, selectedPointId]);
+  useEffect(() => { wells.current?.showHoles(showHoles); }, [visiblePoints, showHoles]);
+
+  const toggleGroupVisible = useCallback((groupId: number) => {
     setVisibleGroupIds(prev => {
       const next = new Set(prev);
       next.has(groupId) ? next.delete(groupId) : next.add(groupId);
       return next;
     });
-  }
+  }, []);
+  const toggleCollapse = useCallback((id: number) => {
+    setCollapsedGroups(prev => {
+      const next = new Set(prev);
+      next.has(id) ? next.delete(id) : next.add(id);
+      return next;
+    });
+  }, []);
+  const expandAll = useCallback(() => setCollapsedGroups(new Set()), []);
+  const collapseAll = useCallback(() => setCollapsedGroups(new Set(data.groups.map(g => g.id))), [data.groups]);
 
   function startMapPick() {
     setActivePanel('add');
@@ -347,20 +341,16 @@ export default function App() {
                 searchText={searchText}
                 onSearch={setSearchText}
                 onToggleGroupVisible={toggleGroupVisible}
-                onToggleGroup={groupId => setCollapsedGroups(prev => {
-                  const next = new Set(prev);
-                  next.has(groupId) ? next.delete(groupId) : next.add(groupId);
-                  return next;
-                })}
-                onExpandAll={() => setCollapsedGroups(new Set())}
-                onCollapseAll={() => setCollapsedGroups(new Set(data.groups.map(group => group.id)))}
+                onToggleGroup={toggleCollapse}
+                onExpandAll={expandAll}
+                onCollapseAll={collapseAll}
                 onSelectPoint={focusPoint}
                 onDelete={setDeleteTarget}
               />
             )}
             {activePanel === 'add' && <AddPointPanel initialSystem={data.coordinateSystem} groups={data.groups} pickedPoint={pickedMapPoint} onAdd={addPoint} onLocate={locateMe} onStartMapPick={startMapPick} />}
             {activePanel === 'distance' && <DistancePanel points={visiblePoints} />}
-            {activePanel === 'nearby' && <NearbyPanel onFit={(point) => { setShowHoles(true); mapRef.current?.fitBounds([point, ...(point.holes || [])].map(p => [p.lat, p.lng] as L.LatLngTuple), { padding: [55, 55], maxZoom: 17 }); }} points={visiblePoints} selectedPoint={selectedPoint && visibleGroupIds.has(selectedPoint.groupId) ? selectedPoint : null} onSelectPoint={focusPoint} />}
+            {activePanel === 'nearby' && <NearbyPanel onClear={clearSelection} onFit={fitHoles} points={visiblePoints} selectedPoint={selectedPoint && visibleGroupIds.has(selectedPoint.groupId) ? selectedPoint : null} onSelectPoint={focusPoint} />}
             {activePanel === 'coord' && <AssistantPanel />}
             {activePanel === 'settings' && <BackupPanel data={data} onImport={applyBackup} />}
           </section>
@@ -370,7 +360,7 @@ export default function App() {
   );
 }
 
-function GroupsPanel(props: {
+const GroupsPanel = memo(function GroupsPanel(props: {
   groups: { group: AppData['groups'][number]; points: SurveyPoint[] }[];
   collapsedGroups: Set<number>;
   visibleGroupIds: Set<number>;
@@ -424,7 +414,7 @@ function GroupsPanel(props: {
       </div>
     </>
   );
-}
+});
 
 type AddPayload = { name: string; x: number; y: number; groupId: number; system: string };
 
@@ -511,7 +501,7 @@ function AddPointPanel({
   );
 }
 
-function DistancePanel({ points }: { points: SurveyPoint[] }) {
+const DistancePanel = memo(function DistancePanel({ points }: { points: SurveyPoint[] }) {
   const [aId, setAId] = useState(points[0]?.id || '');
   const [bId, setBId] = useState(points[1]?.id || '');
   const a = points.find(point => point.id === aId);
@@ -538,38 +528,35 @@ function DistancePanel({ points }: { points: SurveyPoint[] }) {
       )}
     </>
   );
-}
+});
 
-function NearbyPanel({
+const NearbyPanel = memo(function NearbyPanel({
+  onClear,
   onFit,
   points,
   selectedPoint,
   onSelectPoint
 }: {
+  onClear: () => void;
   onFit: (point: SurveyPoint) => void;
   points: SurveyPoint[];
   selectedPoint: SurveyPoint | null;
   onSelectPoint: (point: SurveyPoint, zoom?: number) => void;
 }) {
-  const [centerId, setCenterId] = useState(selectedPoint?.id || points[0]?.id || '');
+  const [fallbackId, setFallbackId] = useState(points[0]?.id || '');
+  const centerId = selectedPoint?.id ?? fallbackId;
+  const options = useMemo(() => points.map(p => <option key={p.id} value={p.id}>{p.name}</option>), [points]);
   const [radiusMeters, setRadiusMeters] = useState('1000');
 
-  useEffect(() => {
-    if (selectedPoint) setCenterId(selectedPoint.id);
-  }, [selectedPoint]);
-
-  const center = points.find(point => point.id === centerId) || null;
+  const center = selectedPoint || points.find(point => point.id === centerId) || null;
   const radiusKm = Math.max(0, Number(radiusMeters) / 1000);
   const nearbyPoints = useMemo(() => {
     if (!center || !Number.isFinite(radiusKm)) return [];
     return points
       .filter(point => point.id !== center.id)
-      .map(point => ({
-        point,
-        distance: distanceKm(center, point),
-        bearing: bearingDeg(center, point)
-      }))
+      .map(point => ({ point, distance: distanceKm(center, point) }))
       .filter(item => item.distance <= radiusKm)
+      .map(item => ({ ...item, bearing: bearingDeg(center, item.point) }))
       .sort((a, b) => a.distance - b.distance);
   }, [center, points, radiusKm]);
 
@@ -577,12 +564,13 @@ function NearbyPanel({
     <>
       <div className="sheet-header"><strong>半径邻近点</strong><span>{nearbyPoints.length} 个结果</span></div>
       <select className="mobile-input" value={centerId} onChange={event => {
-        setCenterId(event.target.value);
+        setFallbackId(event.target.value);
+        if (!event.target.value) onClear();
         const target = points.find(p => p.id === event.target.value);
         if (target) onSelectPoint(target);
       }}>
         <option value="">选择中心点</option>
-        {points.map(point => <option key={point.id} value={point.id}>{point.name}</option>)}
+        {options}
       </select>
       {center && <div className="well-details">
         {!!center.aliases?.length && <div>别名　{center.aliases.join('、')}</div>}
@@ -610,7 +598,7 @@ function NearbyPanel({
       </div>
     </>
   );
-}
+});
 
 type CoordinateCalcField = {
   key: string;

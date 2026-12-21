@@ -1,7 +1,7 @@
 {
   "name": "linjing-ios-doc-ai-app",
   "private": true,
-  "version": "1.0.3",
+  "version": "1.0.4",
   "type": "module",
   "description": "邻井助手文档AI版 iOS App",
   "scripts": {
