@@ -67,7 +67,7 @@ export default function BackupPanel({ data, onImport }: { data: AppData; onImpor
         {preview.data.coordinateSystem ? systemName(preview.data.coordinateSystem) : '未标注坐标系，沿用本机设置'}
         {preview.skipped > 0 && <strong>跳过 {preview.skipped} 条无所属井口或无效的旧井底</strong>}
         {(preview.duplicates + plan.duplicates) > 0 && <strong>去除 {preview.duplicates + plan.duplicates} 条重复井底</strong>}
-        <div>电脑清单只含文件信息。可在「文档」补充正文。</div>
+        <div>电脑清单只含文件信息，导入后保留文档记录。</div>
       </div>
       {data.points.length > 0 && <>
         <div className="backup-mode">
@@ -94,7 +94,7 @@ export default function BackupPanel({ data, onImport }: { data: AppData; onImpor
         <textarea className="mobile-textarea" value={text} onChange={event => setText(event.target.value)} placeholder="在此粘贴备份内容" />
         <div className="row-actions">
           <button disabled={busy || !text.trim()} onClick={() => prepare(text)}>预览导入</button>
-          <button disabled={busy} onClick={() => { setText(serialize(data)); setMessage('已生成兼容旧版的 JSON，可全选复制。不含 AI 密钥。'); }}>导出到文本框</button>
+          <button disabled={busy} onClick={() => { setText(serialize(data)); setMessage('已生成兼容旧版的 JSON，可全选复制。不含应用设置。'); }}>导出到文本框</button>
         </div>
       </details>
     </>}

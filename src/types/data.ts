@@ -49,13 +49,6 @@ export type AppData = {
   points: SurveyPoint[];
   documents?: Record<string, PointDocument[]>;
   coordinateSystem?: string;
-  aiConfig?: AiConfig;
 };
 
-export type AiConfig = {
-  apiKey: string;
-  endpoint: string;
-  model: string;
-};
-
-export type ActivePanel = 'groups' | 'add' | 'distance' | 'nearby' | 'coord' | 'docs' | 'ai' | 'settings';
+export type ActivePanel = 'groups' | 'add' | 'distance' | 'nearby' | 'coord' | 'settings';

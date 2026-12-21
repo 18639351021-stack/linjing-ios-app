@@ -185,7 +185,7 @@ export function restoreBackup(current: AppData, incoming: AppData, merge: boolea
   const system = merge && current.points.length ? current.coordinateSystem || defaultSystem
     : incoming.coordinateSystem || current.coordinateSystem || defaultSystem;
   if (!merge || !current.points.length) {
-    return { data: { ...incoming, coordinateSystem: system, aiConfig: current.aiConfig }, matched: 0, duplicates: 0 };
+    return { data: { ...incoming, coordinateSystem: system }, matched: 0, duplicates: 0 };
   }
   const groups = current.groups.slice();
   const mapping = new Map<number, number>();
@@ -254,5 +254,5 @@ export function serialize(data: AppData, local = false) {
     for (const hole of holes || []) bottomHoles.push({ ...hole, pointId: point.id });
   }
   return JSON.stringify({ groups: data.groups, points, bottomHoles, documents, coordinateSystem: data.coordinateSystem,
-    ...(local ? { aiConfig: data.aiConfig } : {}) }, null, local ? 0 : 2);
+  }, null, local ? 0 : 2);
 }

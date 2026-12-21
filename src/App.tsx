@@ -1,11 +1,12 @@
-import { type ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Geolocation } from '@capacitor/geolocation';
 import L from 'leaflet';
-import type { ActivePanel, AiConfig, AppData, PointDocument, SurveyPoint } from './types/data';
+import type { ActivePanel, AppData, SurveyPoint } from './types/data';
 import { bearingDeg, directionName, distanceKm, gaussToLngLat, lngLatToGauss } from './lib/geo';
 import PointNavigation from './PointNavigation';
 import BackupPanel from './BackupPanel';
-import { counts, nameKey, combineDocuments } from './lib/backup';
+import { DeleteDialog, type DeleteTarget } from './DeleteDialog';
+import { counts, nameKey } from './lib/backup';
 import { defaultSystem, systems, systemName, normalizeEasting } from './lib/geo';
 import { defaultData, loadAppData, saveAppData } from './lib/storage';
 
@@ -21,6 +22,7 @@ export default function App() {
   const [zoom, setZoom] = useState(9);
   const writing = useRef(false);
   const [data, setData] = useState<AppData>(defaultData);
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [selectedPointId, setSelectedPointId] = useState<string>('');
   const [activePanel, setActivePanel] = useState<ActivePanel>('groups');
   const [searchText, setSearchText] = useState('');
@@ -256,14 +258,11 @@ export default function App() {
     setActivePanel('nearby');
   }
 
-  function updatePointDocuments(pointId: string, documents: PointDocument[]) {
-    const nextPoints = data.points.map(point => point.id === pointId ? { ...point, documents } : point);
-    const nextDocuments = { ...(data.documents || {}), [pointId]: documents };
-    persist({ ...data, points: nextPoints, documents: nextDocuments }).catch(() => setSaveError('文档未保存，请重试'));
-  }
-
-  function updateAiConfig(aiConfig: AiConfig) {
-    persist({ ...data, aiConfig }).catch(() => setSaveError('AI 配置未保存，请重试'));
+  async function deleteAndSave(next: AppData) {
+    await persist(next);
+    if (selectedPointId && !next.points.some(p => p.id === selectedPointId)) setSelectedPointId('');
+    setCollapsedGroups(new Set());
+    setVisibleGroupIds(new Set(next.groups.map(g => g.id)));
   }
 
   const filteredGroups = useMemo(() => {
@@ -326,6 +325,8 @@ export default function App() {
         {(saveError || locationStatus) && <div className="location-status">{saveError || locationStatus}</div>}
       </main>
 
+      {deleteTarget && <DeleteDialog data={data} target={deleteTarget}
+        onCancel={() => setDeleteTarget(null)} onSave={deleteAndSave} />}
       {ready && !panelHidden && (
         <>
           <nav className="tab-bar">
@@ -334,8 +335,6 @@ export default function App() {
             <button className={activePanel === 'distance' ? 'active' : ''} onClick={() => setActivePanel('distance')}>两点距</button>
             <button className={activePanel === 'nearby' ? 'active' : ''} onClick={() => setActivePanel('nearby')}>邻近点</button>
             <button className={activePanel === 'coord' ? 'active' : ''} onClick={() => setActivePanel('coord')}>助手</button>
-            <button className={activePanel === 'docs' ? 'active' : ''} onClick={() => setActivePanel('docs')}>文档</button>
-            <button className={activePanel === 'ai' ? 'active' : ''} onClick={() => setActivePanel('ai')}>AI</button>
           </nav>
 
           <section className="bottom-sheet">
@@ -356,14 +355,13 @@ export default function App() {
                 onExpandAll={() => setCollapsedGroups(new Set())}
                 onCollapseAll={() => setCollapsedGroups(new Set(data.groups.map(group => group.id)))}
                 onSelectPoint={focusPoint}
+                onDelete={setDeleteTarget}
               />
             )}
             {activePanel === 'add' && <AddPointPanel initialSystem={data.coordinateSystem} groups={data.groups} pickedPoint={pickedMapPoint} onAdd={addPoint} onLocate={locateMe} onStartMapPick={startMapPick} />}
             {activePanel === 'distance' && <DistancePanel points={visiblePoints} />}
             {activePanel === 'nearby' && <NearbyPanel onFit={(point) => { setShowHoles(true); mapRef.current?.fitBounds([point, ...(point.holes || [])].map(p => [p.lat, p.lng] as L.LatLngTuple), { padding: [55, 55], maxZoom: 17 }); }} points={visiblePoints} selectedPoint={selectedPoint && visibleGroupIds.has(selectedPoint.groupId) ? selectedPoint : null} onSelectPoint={focusPoint} />}
             {activePanel === 'coord' && <AssistantPanel />}
-            {activePanel === 'docs' && <DocumentsPanel point={selectedPoint} onUpdate={updatePointDocuments} />}
-            {activePanel === 'ai' && <AiPanel data={data} points={visiblePoints} selectedPoint={selectedPoint} onSelectPoint={focusPoint} onSaveConfig={updateAiConfig} />}
             {activePanel === 'settings' && <BackupPanel data={data} onImport={applyBackup} />}
           </section>
         </>
@@ -383,12 +381,14 @@ function GroupsPanel(props: {
   onExpandAll: () => void;
   onCollapseAll: () => void;
   onSelectPoint: (point: SurveyPoint) => void;
+  onDelete: (target: DeleteTarget) => void;
 }) {
+  const [managing, setManaging] = useState(false);
   return (
     <>
       <div className="sheet-header">
         <strong>点位分组</strong>
-        <span>{props.groups.reduce((sum, item) => sum + item.points.length, 0)} 个点</span>
+        <button className="manage-toggle" aria-pressed={managing} onClick={() => setManaging(!managing)}>{managing ? '完成' : '管理'}</button>
       </div>
       <input className="mobile-input" value={props.searchText} onChange={event => props.onSearch(event.target.value)} placeholder="搜索井名、别名、井底或备注" />
       <div className="row-actions">
@@ -408,14 +408,15 @@ function GroupsPanel(props: {
                   <span>{group.name}</span>
                 </label>
                 <button className="group-collapse-button" onClick={() => props.onToggleGroup(group.id)}>{collapsed ? '展开' : '收缩'}</button>
+                {managing && <button className="delete-small" onClick={() => props.onDelete({ groupId: group.id })} aria-label={`删除分组 ${group.name}`}>删组</button>}
                 <em>{points.length}</em>
               </div>
               {visible && !collapsed && points.map(point => (
-                <button className="point-row" key={point.id} onClick={() => props.onSelectPoint(point)}>
+                <div className="point-row" key={point.id}>
                   <span className="point-dot" style={{ backgroundColor: point.iconColor || '#e74c3c' }} />
-                  <span>{point.name}{!!point.holes?.length && <em className="hole-count">井底 {point.holes.length}</em>}</span>
-                  <small>{point.lng.toFixed(4)}, {point.lat.toFixed(4)}</small>
-                </button>
+                  <button className="point-name" onClick={() => props.onSelectPoint(point)}>{point.name}</button>
+                  {managing && <button className="delete-small" aria-label={`删除坐标点 ${point.name}`} onClick={() => props.onDelete({ groupId: group.id, pointId: point.id })}>删除</button>}
+                </div>
               ))}
             </div>
           );
@@ -1568,248 +1569,3 @@ function selectBendAngle(value: number): string {
   return '无解';
 }
 
-function DocumentsPanel({
-  point,
-  onUpdate
-}: {
-  point: SurveyPoint | null;
-  onUpdate: (pointId: string, documents: PointDocument[]) => void;
-}) {
-  const [name, setName] = useState('');
-  const [content, setContent] = useState('');
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const documents = point?.documents || [];
-
-  async function handleFile(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file || !point) return;
-    const text = await readTextFile(file);
-    const doc: PointDocument = {
-      id: String(Date.now()),
-      name: file.name,
-      size: file.size,
-      content: text,
-      note: '',
-      fileType: file.type || file.name.split('.').pop() || '',
-      createdAt: new Date().toISOString()
-    };
-    onUpdate(point.id, combineDocuments(documents, [doc]));
-  }
-
-  function addManualDocument() {
-    if (!point || (!name.trim() && !content.trim())) return;
-    const doc: PointDocument = {
-      id: String(Date.now()),
-      name: name.trim() || `文档_${new Date().toLocaleString()}`,
-      content,
-      note: content.slice(0, 100),
-      createdAt: new Date().toISOString()
-    };
-    onUpdate(point.id, combineDocuments(documents, [doc]));
-    setName('');
-    setContent('');
-  }
-
-  function deleteDocument(docId: string) {
-    if (!point) return;
-    onUpdate(point.id, documents.filter(doc => doc.id !== docId));
-  }
-
-  if (!point) {
-    return <div className="empty-state compact">请先在地图或点位列表选择一个坐标点</div>;
-  }
-
-  return (
-    <>
-      <div className="sheet-header"><strong>关联文档</strong><span>{point.name} / {documents.length} 个</span></div>
-      <input ref={fileInputRef} type="file" className="hidden-file-input" accept=".txt,.md,.json,.csv,text/*" onChange={handleFile} />
-      <button className="primary-button file-button" onClick={() => fileInputRef.current?.click()}>选择文本文件</button>
-      <input className="mobile-input" value={name} onChange={event => setName(event.target.value)} placeholder="文档名称" />
-      <textarea className="mobile-textarea tall" value={content} onChange={event => setContent(event.target.value)} placeholder="粘贴或输入文档内容" />
-      <button className="primary-button" onClick={addManualDocument}>添加到当前点</button>
-      <div className="doc-list">
-        {documents.map(doc => (
-          <div className="doc-card" key={doc.id}>
-            <div>
-              <strong>{doc.name}</strong>
-              <small>{formatDocumentSummary(doc)}</small>
-            </div>
-            <button onClick={() => deleteDocument(doc.id)}>删除</button>
-          </div>
-        ))}
-        {documents.length === 0 && <div className="empty-state compact">暂无关联文档</div>}
-      </div>
-    </>
-  );
-}
-
-function AiPanel({
-  data,
-  points,
-  selectedPoint,
-  onSelectPoint,
-  onSaveConfig
-}: {
-  data: AppData;
-  points: SurveyPoint[];
-  selectedPoint: SurveyPoint | null;
-  onSelectPoint: (point: SurveyPoint, zoom?: number) => void;
-  onSaveConfig: (config: AiConfig) => void;
-}) {
-  const [centerId, setCenterId] = useState(selectedPoint?.id || points[0]?.id || '');
-  const [radiusMeters, setRadiusMeters] = useState('500');
-  const [prompt, setPrompt] = useState('请综合当前点和所选邻近点的信息（包括关联文档内容），分析地质情况、邻井影响、密度建议和调研建议：');
-  const [apiKey, setApiKey] = useState(data.aiConfig?.apiKey || '');
-  const [endpoint, setEndpoint] = useState(data.aiConfig?.endpoint || 'https://api.deepseek.com/v1/chat/completions');
-  const [model, setModel] = useState(data.aiConfig?.model || 'deepseek-chat');
-  const [result, setResult] = useState('');
-  const [loading, setLoading] = useState(false);
-
-  useEffect(() => {
-    if (selectedPoint) setCenterId(selectedPoint.id);
-  }, [selectedPoint]);
-
-  useEffect(() => {
-    setApiKey(data.aiConfig?.apiKey || '');
-    setEndpoint(data.aiConfig?.endpoint || 'https://api.deepseek.com/v1/chat/completions');
-    setModel(data.aiConfig?.model || 'deepseek-chat');
-  }, [data.aiConfig]);
-
-  const center = points.find(point => point.id === centerId) || null;
-  const radiusKm = Math.max(0, Number(radiusMeters) / 1000);
-  const nearby = useMemo(() => {
-    if (!center || !Number.isFinite(radiusKm)) return [];
-    return points
-      .filter(point => point.id !== center.id)
-      .map(point => ({ point, distance: distanceKm(center, point), bearing: bearingDeg(center, point) }))
-      .filter(item => item.distance <= radiusKm)
-      .sort((a, b) => a.distance - b.distance);
-  }, [center, points, radiusKm]);
-
-  async function runAnalysis() {
-    if (!center) {
-      setResult('请先选择当前点');
-      return;
-    }
-    if (!apiKey.trim()) {
-      setResult('请先填写 API Key');
-      return;
-    }
-    const config = { apiKey: apiKey.trim(), endpoint: endpoint.trim(), model: model.trim() };
-    onSaveConfig(config);
-    setLoading(true);
-    setResult('');
-    try {
-      const analysisInput = buildAiContext(center, nearby.map(item => item.point), prompt);
-      const response = await fetch(config.endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${config.apiKey}`
-        },
-        body: JSON.stringify({
-          model: config.model,
-          messages: [
-            { role: 'system', content: '你是地质邻井调研助手，请基于坐标点、邻近点和关联文档内容给出专业、结构化建议。' },
-            { role: 'user', content: analysisInput }
-          ],
-          temperature: 0.3
-        })
-      });
-      const text = await response.text();
-      if (!response.ok) throw new Error(`HTTP ${response.status}: ${text}`);
-      const json = JSON.parse(text);
-      setResult(json.choices?.[0]?.message?.content || text);
-    } catch (error) {
-      setResult(error instanceof Error ? error.message : 'AI 分析失败');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  return (
-    <>
-      <div className="sheet-header"><strong>AI 智能分析</strong><span>{nearby.length} 个邻近点</span></div>
-      <select className="mobile-input" value={centerId} onChange={event => setCenterId(event.target.value)}>
-        <option value="">选择当前点</option>
-        {points.map(point => <option key={point.id} value={point.id}>{point.name}</option>)}
-      </select>
-      <input className="mobile-input" value={radiusMeters} onChange={event => setRadiusMeters(event.target.value)} inputMode="numeric" placeholder="分析半径，单位米" />
-      {center && <button className="secondary-button" onClick={() => onSelectPoint(center, 15)}>定位到当前点</button>}
-      <textarea className="mobile-textarea tall" value={prompt} onChange={event => setPrompt(event.target.value)} />
-      <input className="mobile-input" value={apiKey} onChange={event => setApiKey(event.target.value)} type="password" placeholder="API Key" />
-      <input className="mobile-input" value={endpoint} onChange={event => setEndpoint(event.target.value)} placeholder="API Base URL / chat completions" />
-      <input className="mobile-input" value={model} onChange={event => setModel(event.target.value)} placeholder="模型 ID，例如 deepseek-chat" />
-      <button className="primary-button" disabled={loading} onClick={runAnalysis}>{loading ? '分析中...' : '开始 AI 分析'}</button>
-      <div className="nearby-list">
-        {nearby.map(({ point, distance, bearing }) => (
-          <button className="nearby-row" key={point.id} onClick={() => onSelectPoint(point, 15)}>
-            <span>{point.name}</span>
-            <small>{(distance * 1000).toFixed(0)} m · {bearing.toFixed(1)}° {directionName(bearing)} · 文档 {(point.documents || []).length} 个</small>
-          </button>
-        ))}
-      </div>
-      {result && <pre className="ai-result">{result}</pre>}
-    </>
-  );
-}
-
-async function readTextFile(file: File): Promise<string> {
-  if (file.type.startsWith('text/') || /\.(txt|md|json|csv)$/i.test(file.name)) {
-    return file.text();
-  }
-  return `文件名：${file.name}\n类型：${file.type || '未知'}\n移动端暂不解析此文件正文，请手动粘贴关键内容。`;
-}
-
-function buildAiContext(center: SurveyPoint, nearbyPoints: SurveyPoint[], prompt: string): string {
-  const describePoint = (point: SurveyPoint, index: number) => {
-    const docs = (point.documents || []).map(formatDocumentForAi).join('\n\n') || '无关联文档';
-    return [
-      `${index}. ${point.name}`,
-      `经纬度：${point.lng.toFixed(6)}, ${point.lat.toFixed(6)}`,
-      point.aliases?.length ? '别名：' + point.aliases.join('、') : '',
-      ...(point.holes || []).map(h => '井底 ' + h.name + '：' + h.lng.toFixed(6) + ', ' + h.lat.toFixed(6)),
-      point.originalX !== undefined && point.originalY !== undefined ? `原始坐标：Y=${point.originalX}, X=${point.originalY}` : '',
-      point.attachedText ? `备注：${point.attachedText}` : '',
-      docs
-    ].filter(Boolean).join('\n');
-  };
-  return [
-    prompt,
-    '',
-    '当前点：',
-    describePoint(center, 1),
-    '',
-    '邻近点：',
-    nearbyPoints.length ? nearbyPoints.map((point, index) => describePoint(point, index + 1)).join('\n\n') : '半径内无邻近点'
-  ].join('\n');
-}
-
-function formatDocumentSummary(doc: PointDocument): string {
-  const text = doc.content || doc.note || '';
-  if (text.trim()) return text.slice(0, 80);
-  return [
-    doc.fileType ? `类型：${doc.fileType}` : '',
-    doc.size ? `大小：${formatFileSize(doc.size)}` : '',
-    '仅文件清单，未含正文'
-  ].filter(Boolean).join(' / ');
-}
-
-function formatDocumentForAi(doc: PointDocument): string {
-  const lines = [
-    `文档：${doc.name}`,
-    doc.originalName && doc.originalName !== doc.name ? `原文件名：${doc.originalName}` : '',
-    doc.fileType ? `类型：${doc.fileType}` : '',
-    doc.size ? `大小：${formatFileSize(doc.size)}` : '',
-    doc.content || doc.note ? `内容：${(doc.content || doc.note || '').slice(0, 3000)}` : '内容：备份中只有文档元数据，没有内嵌正文；请结合文档名称和点位信息分析，必要时提示用户补充正文。'
-  ];
-  return lines.filter(Boolean).join('\n');
-}
-
-function formatFileSize(size: number): string {
-  if (!Number.isFinite(size) || size <= 0) return '0 B';
-  if (size < 1024) return `${size} B`;
-  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
-  return `${(size / 1024 / 1024).toFixed(1)} MB`;
-}
