@@ -1,3 +1,4 @@
+import WalkMeter from './WalkMeter';
 import { createWellMap } from './lib/wellMap';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Geolocation } from '@capacitor/geolocation';
@@ -30,7 +31,10 @@ export default function App() {
   const [collapsedGroups, setCollapsedGroups] = useState<Set<number>>(new Set());
   const [visibleGroupIds, setVisibleGroupIds] = useState<Set<number>>(new Set());
   const [locationStatus, setLocationStatus] = useState('');
-  const [panelHidden, setPanelHidden] = useState(false);
+  const [walking,setWalking] = useState(false);
+  const [runId,setRunId] = useState(0);
+  const [collapsed,setPanelHidden] = useState(false);
+  const panelHidden = walking || collapsed;
   const [mapPickMode, setMapPickMode] = useState(false);
   const [pickedMapPoint, setPickedMapPoint] = useState<{ lng: number; lat: number; nonce: number } | null>(null);
   const locationMarkerRef = useRef<L.CircleMarker | null>(null);
@@ -297,7 +301,7 @@ export default function App() {
           <div className="app-subtitle">{ready ? stats.points + ' 口井 · ' + stats.holes + ' 个井底 · ' + stats.files + ' 份文档' : '正在读取本机数据'}</div>
         </div>
         {stats.holes > 0 && <button className="ghost-button" aria-pressed={showHoles} onClick={() => setShowHoles(!showHoles)}>{showHoles ? '隐藏井底' : '显示井底'}</button>}
-        <button className="ghost-button" disabled={!ready} onClick={() => {
+        <button className="ghost-button" disabled={!ready || walking} onClick={() => {
           setMapPickMode(false);
           setActivePanel('settings');
           setPanelHidden(false);
@@ -306,17 +310,24 @@ export default function App() {
 
       <main className="map-wrap">
         <div id="mobile-map" />
-        <button className="locate-button" onClick={locateMe}>定位</button>
+        {walking && mapRef.current && <WalkMeter key={runId} map={mapRef.current} close={()=>setWalking(false)} restart={()=>setRunId(n=>n+1)} />}
+        {!walking && !mapPickMode && <button className="locate-button walk-start" disabled={!ready} onClick={()=>{
+          locationMarkerRef.current?.remove();
+          locationMarkerRef.current = null;
+          setLocationStatus('');
+          setWalking(true);
+        }}>测距</button>}
+        {!walking && <button className="locate-button" onClick={locateMe}>定位</button>}
         {mapPickMode && <button className="map-pick-banner" onClick={() => {
           setMapPickMode(false);
           setPanelHidden(false);
           setLocationStatus('已取消地图点选');
         }}>地图点选中，点击取消</button>}
-        {panelHidden && <button className="show-panel-button" onClick={() => setPanelHidden(false)}>显示功能区</button>}
-        {selectedPoint && !mapPickMode && visibleGroupIds.has(selectedPoint.groupId) && (
+        {!walking && panelHidden && <button className="show-panel-button" onClick={() => setPanelHidden(false)}>显示功能区</button>}
+        {!walking && selectedPoint && !mapPickMode && visibleGroupIds.has(selectedPoint.groupId) && (
           <PointNavigation key={selectedPoint.id} point={selectedPoint} onFocus={() => focusPoint(selectedPoint)} />
         )}
-        {(saveError || locationStatus) && <div className="location-status">{saveError || locationStatus}</div>}
+        {!walking && (saveError || locationStatus) && <div className="location-status">{saveError || locationStatus}</div>}
       </main>
 
       {deleteTarget && <DeleteDialog data={data} target={deleteTarget}

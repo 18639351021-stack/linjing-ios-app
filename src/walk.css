@@ -1,0 +1,11 @@
+.locate-button.walk-start {top:62px;background:#00776a}
+.walk {position:absolute;z-index:1400;top:10px;left:10px;right:10px;max-width:430px;margin:auto;background:rgba(12,26,46,.96);color:white;border:1px solid #ffffff24;border-radius:14px;padding:12px;font-size:13px;font-variant-numeric:tabular-nums;box-shadow:0 5px 20px #0003}
+.walk-values,.walk-actions {display:flex;align-items:center;gap:8px}
+.walk-values {justify-content:space-between;color:#cae2f8;margin-bottom:6px}
+.walk-values strong {display:block;font-size:20px;color:#68edd7}
+.walk-note {color:#c1d5ed;font-size:12px;margin:6px 0 9px}
+.walk button {border:none;border-radius:8px;background:#294260;color:white;min-height:40px;padding:0 10px;font-size:14px}
+.walk button:disabled {opacity:.55}
+.walk-actions button {flex:1}
+.walk-actions button:first-child {background:#087967}
+@media(max-height:480px){.walk{max-width:320px;margin:0;max-height:95%;overflow:auto}}
