@@ -1,132 +1,93 @@
-export type Fix = {lat:number; lng:number; accuracy:number; time:number; speed?:number|null; course?:number|null};
+export type Sample = {token:string;t:number;a?:number;x?:number;z?:number;ok?:boolean;error?:string};
+type Point = {x:number;z:number;t:number};
+const dist = (a:Point,b:Point) => Math.hypot(a.x-b.x,a.z-b.z);
 
-// WGS84 tangent plane for short successive steps.
-export function vector(a: Fix, b: Fix) {
-  const rad = Math.PI / 180, lat = (a.lat + b.lat) * rad / 2;
-  const e2 = 0.00669437999014, w = 1 - e2 * Math.sin(lat) ** 2;
-  const n = 6378137 / Math.sqrt(w);
-  const east = ((b.lng - a.lng + 540) % 360 - 180) * rad * n * Math.cos(lat);
-  const north = (b.lat - a.lat) * rad * n * (1 - e2) / w;
-  return { meters: Math.hypot(east, north), angle: (Math.atan2(east, north) / rad + 360) % 360 };
+// Both AR providers use gravity-aligned metres. Ignore vertical hand motion.
+export class Track {
+  private window: Point[] = [];
+  private origin?: Point;
+  private corner?: Point;
+  private committed = 0;
+  private last?: Point;
+  current?: Point;
+  straight = 0;
+  path = 0;
+  stable = false;
+
+  start() {
+    if (!this.current || !this.stable) return false;
+    this.origin = this.corner = this.current;
+    return true;
+  }
+
+  push(s: Sample) {
+    const {x,z,t} = s;
+    const dt = this.last ? t-this.last.t : 0;
+    if (!s.ok || x == null || z == null || ![x,z,t].every(Number.isFinite) ||
+        (this.last && (dt > 500 || dt < 0 || dist(this.last,{x,z,t}) > 0.12+dt*0.004))) {
+      this.stable = false;
+      this.window = [];
+      this.last = undefined;
+      return false;
+    }
+    this.last = {x,z,t};
+    this.window.push(this.last);
+    while (this.window[0].t < t-350) this.window.shift();
+    const n = this.window.length;
+    const center = {x:this.window.reduce((v,p)=>v+p.x,0)/n,z:this.window.reduce((v,p)=>v+p.z,0)/n,t};
+    this.stable = t-this.window[0].t >= 240 && this.window.every(p=>dist(p,center)<0.035);
+    this.current = center;
+    if (this.origin && this.corner) {
+      this.straight = dist(this.origin,center);
+      const d = dist(this.corner,center);
+      // Do not integrate frame-to-frame jitter at rest.
+      if (d >= 0.55 || (this.stable && d > 0.10)) {
+        this.committed += d;
+        this.corner = center;
+      }
+      this.path = this.committed + (this.corner !== center && d > 0.06 ? d : 0);
+    }
+    return true;
+  }
 }
 
-function average(samples: Fix[]): Fix {
-  const last = samples[samples.length - 1];
-  let lat = 0, lng = 0, weight = 0;
-  for (const p of samples) {
-    const k = 1 / Math.max(2, p.accuracy) ** 2;
-    lat += p.lat * k;
-    lng += p.lng * k;
-    weight += k;
+// Filter the magnitude to remove gravity independently of phone orientation.
+// A trough and a recurring peak are required to reject a single hand movement.
+export class Steps {
+  private base = 9.80665;
+  private smooth = 0;
+  private previous = 0;
+  private peak = -Infinity;
+  private confirmed = false;
+  private armed = false;
+  private trough = 0;
+  private last = 0;
+  count = 0;
+  push({a,t}: Sample) {
+    if (a == null || !Number.isFinite(a) || !Number.isFinite(t) || t <= this.last) return;
+    const dt = Math.min(100,t-this.last);
+    this.last = t;
+    this.base += (a-this.base)*(1-Math.exp(-dt/800));
+    const value = this.smooth + (a-this.base-this.smooth)*(1-Math.exp(-dt/50));
+    if (value < -0.42) {
+      this.armed = true;
+      this.trough = t;
+    }
+    if (this.armed && this.smooth > 0.65 && this.smooth >= this.previous && value < this.smooth &&
+        t-this.trough < 520 && t-this.peak >= 305) {
+      if (t-this.peak <= 1150) {
+        this.count += this.confirmed ? 1 : 2;
+        this.confirmed = true;
+      } else this.confirmed = false;
+      this.peak = t;
+      this.armed = false;
+    }
+    this.previous = this.smooth;
+    this.smooth = value;
   }
-  return {...last, lat:lat / weight, lng:lng / weight};
 }
 
-export class Walk {
-  start?: Fix;
-  point?: Fix;
-  meters = 0;
-  heading?: number;
-  private samples: Fix[] = [];
-  private last?: Fix;
-  private seen = 0;
-  private pending = 0;
-  private inMotion = false;
-  private tail = 0;
-  private headingBase?: Fix;
-  private fallbackActive = false;
-  private newLeg = true;
-
-  pause() {
-    this.samples = [];
-    this.last = undefined;
-    this.newLeg = true;
-    this.pending = this.tail = 0;
-    this.inMotion = false;
-    this.headingBase = undefined;
-    this.fallbackActive = false;
-  }
-
-  add(p: Fix, now = Date.now()) {
-    if (![p.lat,p.lng,p.time,p.accuracy].every(Number.isFinite) ||
-        Math.abs(p.lat)>90 || Math.abs(p.lng)>180 || p.time <= this.seen ||
-        p.time < now-5000 || p.time > now+2000) return 'ignore';
-    this.seen = p.time;
-    if (p.accuracy <= 0 || p.accuracy > 8) {
-      this.pause();
-      return 'weak';
-    }
-    const dt = this.last ? (p.time - this.last.time)/1000 : Infinity;
-    if (dt > 5) this.pause();
-    if (this.last && dt < 0.45) return 'ignore';
-    if (this.last && vector(this.last, p).meters > 5*dt + Math.max(4,p.accuracy)) return 'jump';
-    const previous = this.last;
-    this.last = p;
-    this.samples.push(p);
-    if (this.samples.length > 3) this.samples.shift();
-    if (this.newLeg) {
-      if (this.samples.length < 3) return 'locking';
-      const center = average(this.samples);
-      if (this.samples.some(s => vector(center,s).meters > Math.max(3,s.accuracy*0.6))) return 'locking';
-      if (this.samples.some(s => (s.speed ?? 0) > 0.6)) return 'locking';
-      this.headingBase = this.point = center;
-      this.start ??= center;
-      this.newLeg = false;
-      return 'anchor';
-    }
-    const prev = this.point!;
-    const filtered = average(this.samples);
-    const step = vector(prev,filtered);
-    const accuracy = Math.max(prev.accuracy,p.accuracy);
-    const speed = (s?: Fix) => s?.speed != null && s.speed >= 0 && s.speed <= 5
-      ? (s.speed < 0.35 ? 0 : s.speed) : null;
-    const before = speed(previous), current = speed(p);
-    if (before != null && current != null && dt <= 2.5) {
-      this.fallbackActive = false;
-      // Integrate only confirmed runs. A single speed spike cannot start a walk.
-      const distance = (before + current) * dt / 2;
-      if (!this.inMotion && current > 0 && before === 0) {
-        this.pending = distance;
-        return 'still';
-      }
-      if (current > 0 && before > 0) this.inMotion = true;
-      if (this.inMotion) {
-        this.meters += distance + this.pending;
-        this.tail = 2;
-      } else if (this.tail > 0) {
-        this.tail--;
-      } else {
-        this.pending = 0;
-        return 'still';
-      }
-      this.pending = 0;
-      if (!current) this.inMotion = false;
-    } else {
-      this.pending = this.tail = 0;
-      this.inMotion = false;
-      // No usable velocity: require consistent displacement beyond the noise floor.
-      const threshold = Math.max(2.5,accuracy);
-      const stable = this.samples.every(s => vector(filtered,s).meters < 0.65);
-      const closing = this.fallbackActive && stable;
-      if (closing) {
-        this.fallbackActive = false;
-        if (step.meters < 0.5) return 'still';
-      } else {
-        if (step.meters + 1e-5 < threshold ||
-            this.samples.some(s => vector(prev,s).meters < threshold*0.6)) return 'still';
-        this.fallbackActive = !stable;
-      }
-      this.meters += step.meters;
-    }
-    const travel = vector(this.headingBase ?? prev,filtered);
-    if (this.inMotion && current && current >= 0.7 && p.course != null && p.course >= 0 && p.course < 360) {
-      this.heading = p.course;
-      this.headingBase = filtered;
-    } else if (travel.meters >= Math.max(2,accuracy)) {
-      this.heading = travel.angle;
-      this.headingBase = filtered;
-    }
-    this.point = filtered;
-    return 'step';
-  }
+export function calibrate(meters:number, steps:number) {
+  const length = meters/steps;
+  return Number.isInteger(steps) && steps >= 5 && meters >= 3 && length >= 0.25 && length <= 1.5 ? length : null;
 }

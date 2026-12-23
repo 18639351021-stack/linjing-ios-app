@@ -1,11 +1,20 @@
-.locate-button.walk-start {top:62px;background:#00776a}
-.walk {position:absolute;z-index:1400;top:10px;left:10px;right:10px;max-width:430px;margin:auto;background:rgba(12,26,46,.96);color:white;border:1px solid #ffffff24;border-radius:14px;padding:12px;font-size:13px;font-variant-numeric:tabular-nums;box-shadow:0 5px 20px #0003}
-.walk-values,.walk-actions {display:flex;align-items:center;gap:8px}
-.walk-values {justify-content:space-between;color:#cae2f8;margin-bottom:6px}
-.walk-values strong {display:block;font-size:20px;color:#68edd7}
-.walk-note {color:#c1d5ed;font-size:12px;margin:6px 0 9px}
-.walk button {border:none;border-radius:8px;background:#294260;color:white;min-height:40px;padding:0 10px;font-size:14px}
-.walk button:disabled {opacity:.55}
-.walk-actions button {flex:1}
-.walk-actions button:first-child {background:#087967}
-@media(max-height:480px){.walk{max-width:320px;margin:0;max-height:95%;overflow:auto}}
+.locate-button.walk-start{top:62px;background:#00776a}
+.walk{position:absolute;z-index:1400;top:10px;left:10px;right:10px;max-width:410px;max-height:calc(100% - 20px);overflow:auto;margin:auto;background:rgba(12,26,46,.98);color:white;border:1px solid #ffffff24;border-radius:16px;padding:14px;font-size:14px;font-variant-numeric:tabular-nums;box-shadow:0 5px 20px #0003}
+.walk-head,.walk-values,.walk-actions,.walk-cal label{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.walk-head{font-size:17px;margin-bottom:10px}
+.walk-values{color:#cae2f8;margin:16px 0 12px}
+.walk-values div{flex:1}
+.walk-values strong{display:block;font-size:clamp(19px,6vw,26px);color:#68edd7;margin-top:3px}
+.walk p,.walk-note{color:#c1d5ed;font-size:13px;line-height:1.6;margin:10px 0}
+.walk a{color:#8de5ff}
+.walk-note.warn{color:#ffce89}
+.walk button{border:none;border-radius:9px;background:#294260;color:white;min-height:41px;padding:0 8px;font-size:14px}
+.walk-head button{background:transparent;color:#b8d7f0}
+.walk button:disabled{opacity:.55}
+.walk-actions button{flex:1}
+.walk-tabs{padding:3px;background:#071526;border-radius:10px}
+.walk-tabs button{background:transparent}
+.walk-tabs button[aria-pressed=true],.walk-main button:first-child,.walk-cal button{background:#087967;opacity:1}
+.walk-main button:disabled,.walk-cal button:disabled{opacity:.5}
+.walk-cal input{width:48%;padding:8px;border-radius:7px;border:0;margin:4px 0;font-size:16px}
+.walk-cal button{width:100%;margin-top:10px}

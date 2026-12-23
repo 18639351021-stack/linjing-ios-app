@@ -32,7 +32,6 @@ export default function App() {
   const [visibleGroupIds, setVisibleGroupIds] = useState<Set<number>>(new Set());
   const [locationStatus, setLocationStatus] = useState('');
   const [walking,setWalking] = useState(false);
-  const [runId,setRunId] = useState(0);
   const [collapsed,setPanelHidden] = useState(false);
   const panelHidden = walking || collapsed;
   const [mapPickMode, setMapPickMode] = useState(false);
@@ -310,7 +309,7 @@ export default function App() {
 
       <main className="map-wrap">
         <div id="mobile-map" />
-        {walking && mapRef.current && <WalkMeter key={runId} map={mapRef.current} close={()=>setWalking(false)} restart={()=>setRunId(n=>n+1)} />}
+        {walking && <WalkMeter close={()=>setWalking(false)} />}
         {!walking && !mapPickMode && <button className="locate-button walk-start" disabled={!ready} onClick={()=>{
           locationMarkerRef.current?.remove();
           locationMarkerRef.current = null;
