@@ -57,16 +57,16 @@ export default function PointNavigation({ point, onFocus }: { point: SurveyPoint
         onClick={() => { setError(''); setOpen(true); }}>
         <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
           <path fill="currentColor" d="M21 3 3 10.8l7.5 2.7L13.2 21z"/>
-        </svg>导航
+        </svg>路线
       </button>
     </div>
     {open && createPortal(
       <div className="navigation-shade" onClick={event => {
         if (event.target === event.currentTarget) setOpen(false);
       }}>
-        <section className="navigation-sheet" role="dialog" aria-modal="true" aria-label="选择导航地图">
+        <section className="navigation-sheet" role="dialog" aria-modal="true" aria-label="选择路线规划地图">
           <div className="navigation-destination">
-            <small>驾车前往</small>
+            <small>在地图中选择驾车、骑行或步行</small>
             <strong>{point.name}</strong>
             <span>经度 {point.lng.toFixed(6)}　纬度 {point.lat.toFixed(6)}</span>
           </div>
